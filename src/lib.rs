@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, UNIX_EPOCH},
@@ -131,6 +131,10 @@ pub enum Event {
     Published {
         file: usize,
     },
+    /// An existing destination was accepted under this task's verification mode.
+    Recovered {
+        file: usize,
+    },
     VerificationProgress {
         phase: String,
         file: usize,
@@ -152,7 +156,8 @@ pub enum Control {
 }
 
 #[derive(Debug)]
-struct Paused;
+/// The engine stopped at the caller's requested checkpoint.
+pub struct Paused;
 impl std::fmt::Display for Paused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Task paused at a recoverable checkpoint")
@@ -483,9 +488,13 @@ fn save_json<T: Serialize>(path: &Path, value: &T, replace: bool) -> Result<()> 
     let parent = path.parent().context("Missing parent folder")?;
     let tmp = parent.join(format!("journal-{}.tmp", Uuid::new_v4()));
     let result = (|| {
-        let mut f = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
-        serde_json::to_writer_pretty(&mut f, value)?;
-        f.write_all(b"\n")?;
+        let f = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        {
+            let mut writer = BufWriter::new(&f);
+            serde_json::to_writer_pretty(&mut writer, value)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+        }
         platform::sync_file(&f)?;
         drop(f);
         if replace {
@@ -522,7 +531,7 @@ pub fn save_plan(path: &Path, plan: &Plan) -> Result<()> {
     save_json(&path, plan, false)
 }
 pub fn load_plan(path: &Path) -> Result<Plan> {
-    let plan = serde_json::from_reader(File::open(path)?)?;
+    let plan = serde_json::from_reader(BufReader::new(File::open(path)?))?;
     validate(&plan)?;
     Ok(plan)
 }
@@ -542,7 +551,7 @@ pub fn status(plan: &Plan) -> Result<Option<Journal>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    let state: Journal = serde_json::from_reader(File::open(path)?)?;
+    let state: Journal = serde_json::from_reader(BufReader::new(File::open(path)?))?;
     ensure!(
         state.version == FORMAT_VERSION
             && state.plan_digest == digest(plan)?
@@ -803,6 +812,7 @@ pub fn run_with_readers(
                     save_json(&journal_path, &state, true)?;
                     fs::remove_file(&part)?;
                     platform::sync_directory(&job)?;
+                    emit(&mut observer, Event::Recovered { file: i })?;
                     continue;
                 }
                 // Recheck just before adopting the existing file, not only in preflight.
@@ -820,6 +830,7 @@ pub fn run_with_readers(
                     report.skipped_unverified_files += 1;
                 }
                 save_json(&journal_path, &state, true)?;
+                emit(&mut observer, Event::Recovered { file: i })?;
                 continue;
             }
             let offset = if part.try_exists()? && plan.content_verification {

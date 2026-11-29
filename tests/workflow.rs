@@ -624,6 +624,22 @@ fn selection_summary_matches_preview_and_resolved_dates_with_companions() {
     let summary = selection_summary(&c, &o, now).unwrap();
     assert_eq!(summary.dates, vec!["2026-10-07", "2026-10-08"]);
     assert_eq!(summary.files, 3);
+    assert_eq!(
+        (
+            summary.photo_groups,
+            summary.video_groups,
+            summary.other_groups
+        ),
+        (1, 0, 0)
+    );
+    let mut next_day = o.clone();
+    next_day.from = "2026-10-08".into();
+    next_day.to = next_day.from.clone();
+    let video = selection_summary(&c, &next_day, now).unwrap();
+    assert_eq!(
+        (video.photo_groups, video.video_groups, video.files),
+        (0, 1, 1)
+    );
     let p = preview(&c, o.clone(), now).unwrap();
     assert_eq!(
         (summary.files, summary.bytes, summary.groups),

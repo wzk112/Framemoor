@@ -480,7 +480,7 @@ pub fn group_files(files: Vec<MediaFile>) -> Vec<MediaGroup> {
 pub const DEFAULT_SCAN_READERS: usize = 4;
 pub const MAX_SCAN_READERS: usize = 8;
 const SCAN_BATCH: usize = 64;
-const FULL_READ_BATCH: usize = 8;
+const MIN_SCAN_BATCH: usize = 8;
 
 pub fn default_scan_readers() -> usize {
     thread::available_parallelism()
@@ -790,12 +790,20 @@ pub fn scan_cancellable(
     });
     drop(provisional);
     check_scan(cancelled)?;
-    // Full video/unknown reads can take longer than CR3 header reads. Smaller
-    // batches scheduled first avoid leaving all videos on one final reader.
+    // Amortize ExifTool startup on large cards while keeping work available
+    // for each reader when metadata costs vary between files.
+    let full_batch = other
+        .len()
+        .div_ceil(2 * readers)
+        .clamp(MIN_SCAN_BATCH, SCAN_BATCH);
+    let cr3_batch = cr3
+        .len()
+        .div_ceil(readers)
+        .clamp(MIN_SCAN_BATCH, SCAN_BATCH);
     let jobs: Vec<_> = other
-        .chunks(FULL_READ_BATCH)
+        .chunks(full_batch)
         .map(|b| (false, b))
-        .chain(cr3.chunks(SCAN_BATCH).map(|b| (true, b)))
+        .chain(cr3.chunks(cr3_batch).map(|b| (true, b)))
         .collect();
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -974,6 +982,9 @@ pub struct SelectionSummary {
     pub groups: usize,
     pub bytes: u64,
     pub dates: Vec<String>,
+    pub photo_groups: usize,
+    pub video_groups: usize,
+    pub other_groups: usize,
 }
 type SelectedGroup<'a> = (&'a MediaGroup, Option<NaiveDateTime>, Vec<String>);
 // Shared by the UI count and the frozen import preview. No filesystem access.
@@ -1043,7 +1054,6 @@ fn select_groups<'a>(
         }
         selected.push((group, resolved, issues));
     }
-    selected.sort_by_key(|(g, date, _)| (*date, g.id.clone()));
     Ok((selected, dates.into_iter().collect()))
 }
 pub fn selection_summary(
@@ -1052,16 +1062,25 @@ pub fn selection_summary(
     now: DateTime<Utc>,
 ) -> Result<SelectionSummary> {
     let (selected, dates) = select_groups(catalog, options, now)?;
-    Ok(SelectionSummary {
-        files: selected.iter().map(|(g, _, _)| g.files.len()).sum(),
+    let mut summary = SelectionSummary {
+        files: 0,
+        bytes: 0,
         groups: selected.len(),
-        bytes: selected
-            .iter()
-            .flat_map(|(g, _, _)| &g.files)
-            .map(|f| f.bytes)
-            .sum(),
         dates,
-    })
+        photo_groups: 0,
+        video_groups: 0,
+        other_groups: 0,
+    };
+    for (group, _, _) in selected {
+        match group.kind.as_str() {
+            "photo" => summary.photo_groups += 1,
+            "video" => summary.video_groups += 1,
+            _ => summary.other_groups += 1,
+        }
+        summary.files += group.files.len();
+        summary.bytes += group.files.iter().map(|file| file.bytes).sum::<u64>();
+    }
+    Ok(summary)
 }
 
 pub fn preview(catalog: &Catalog, options: Options, now: DateTime<Utc>) -> Result<Preview> {
@@ -1116,7 +1135,9 @@ pub fn preview(catalog: &Catalog, options: Options, now: DateTime<Utc>) -> Resul
     ensure!(destination.is_dir(), "destination_unavailable");
     let destination_identity = platform::root_identity(&destination)?;
     paths::disjoint(&catalog.identity, &destination_identity)?;
-    let (selected, _) = select_groups(catalog, &options, now)?;
+    let (mut selected, _) = select_groups(catalog, &options, now)?;
+    selected
+        .sort_by(|(a, a_date, _), (b, b_date, _)| a_date.cmp(b_date).then_with(|| a.id.cmp(&b.id)));
     let group_count = selected.len();
     let mut rows = Vec::new();
     let mut warnings = BTreeMap::new();

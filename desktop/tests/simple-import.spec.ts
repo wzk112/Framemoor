@@ -39,6 +39,10 @@ test('simple import defaults to three steps, previews real folders and requires 
   await page.getByLabel('已确认以上提示').check();
   await page.getByRole('button',{name:'开始导入',exact:true}).click();
   expect(await commands(page,'start_import')).toHaveLength(1);
+  await expect(page.locator('.import-card')).toBeVisible();
+  await page.evaluate(()=> (globalThis as any).updateCopyProgress());
+  await expect(page.locator('.percent')).toHaveText('50%');
+  await expect(page.locator('.import-details')).toContainText('/test/Camera');
   await page.evaluate(()=> (globalThis as any).completeImport());
   await expect(page.getByRole('heading',{name:'导入完成',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'打开目标文件夹',exact:true}).click();
@@ -169,4 +173,54 @@ test('metadata-only filtering cannot hide destination blockers or acknowledge a 
   await page.getByLabel('已确认以上提示').check();
   await expect(page.getByRole('button',{name:'开始导入',exact:true})).toBeDisabled();
   expect(await commands(page,'start_import')).toHaveLength(0);
+});
+
+test('capture dates update photo and video groups in both views',async({page})=>{
+  await prepare(page,'&twoDates');
+  await scan(page);
+  const count=(kind:string)=>page.locator('label.media-option').filter({hasText:kind}).locator('small');
+  await expect(count('照片')).toHaveText('1 组素材');
+  await expect(count('视频')).toHaveText('1 组素材');
+  await page.getByRole('combobox',{name:'拍摄日期',exact:true}).selectOption('latest');
+  await expect(count('照片')).toHaveText('0 组素材');
+  await expect(count('视频')).toHaveText('1 组素材');
+  await page.getByRole('button',{name:'详细视图',exact:true}).click();
+  await page.locator('nav').getByRole('button',{name:/筛选/}).click();
+  await page.getByRole('button',{name:'2026-10-06',exact:true}).click();
+  await expect(count('照片')).toHaveText('1 组素材');
+  await expect(count('视频')).toHaveText('0 组素材');
+  await page.getByRole('button',{name:'全部日期',exact:true}).click();
+  await expect(count('视频')).toHaveText('1 组素材');
+});
+
+test('older paused imports remain reachable after another task updates history',async({page})=>{
+  await prepare(page,'&history');
+  const sidebar=page.locator('.history');
+  await expect(sidebar.getByText('history-25',{exact:true})).toHaveCount(0);
+  await scan(page);
+  await page.getByRole('button',{name:'生成预览',exact:true}).click();
+  await page.getByLabel('已确认以上提示').check();
+  await page.getByRole('button',{name:'开始导入',exact:true}).click();
+  await expect(page.locator('.import-card')).toBeVisible();
+  await page.evaluate(()=> (globalThis as any).completeImport());
+  await sidebar.getByRole('button',{name:'查看全部任务 (26)'}).click();
+  await sidebar.getByRole('button',{name:/history-25/}).click();
+  await expect(page.getByRole('heading',{name:'导入已暂停'})).toBeVisible();
+  await expect(page.locator('.import-details')).toContainText('/test/history-25');
+  await page.getByRole('button',{name:'继续导入',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'导入完成',exact:true})).toBeVisible();
+  expect((await commands(page,'resume_task')).at(-1).args.taskId).toBe('history-25');
+});
+
+test('all destination blockers are accessible and suppress the success banner',async({page})=>{
+  await prepare(page,'&warnings=blockers');
+  await scan(page);
+  await page.getByRole('button',{name:'生成预览',exact:true}).click();
+  const blockers=page.getByRole('alert');
+  await expect(blockers.locator('li')).toHaveCount(30);
+  await expect(page.getByText('日期与命名检查通过',{exact:true})).toHaveCount(0);
+  await blockers.getByRole('button',{name:'显示更多问题 (3)'}).click();
+  await expect(blockers.locator('li')).toHaveCount(33);
+  await expect(blockers).toContainText('target-33.CR3');
+  await expect(page.getByRole('button',{name:'开始导入',exact:true})).toBeDisabled();
 });

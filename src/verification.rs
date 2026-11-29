@@ -145,7 +145,11 @@ pub(crate) fn map<T: Send>(
                     current = i;
                 }
                 Ok(Message::Finished(_, Err(e))) => {
-                    if error.is_none() {
+                    // A pending pause can overlap a real read failure in another worker.
+                    if error
+                        .as_ref()
+                        .is_none_or(|first: &anyhow::Error| first.is::<Paused>())
+                    {
                         error = Some(e);
                     }
                 }
@@ -164,7 +168,7 @@ pub(crate) fn map<T: Send>(
             }
         }
         for handle in handles {
-            if handle.join().is_err() && error.is_none() {
+            if handle.join().is_err() && error.as_ref().is_none_or(|first| first.is::<Paused>()) {
                 error = Some(anyhow!("Verification worker failed"));
             }
         }
@@ -205,6 +209,30 @@ mod tests {
                 .is_none()
         );
     }
+    #[test]
+    fn a_read_failure_survives_a_pending_pause() {
+        let started = AtomicBool::new(false);
+        let result = map::<()>(
+            1,
+            1,
+            |_, stop| {
+                started.store(true, Ordering::Release);
+                while !stop.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                anyhow::bail!("fixture read failed")
+            },
+            |_, _| {
+                Ok(if started.load(Ordering::Acquire) {
+                    Control::Pause
+                } else {
+                    Control::Continue
+                })
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "fixture read failed");
+    }
+
     #[test]
     fn bounded_parallel_results_and_drained_workers() -> Result<()> {
         let active = AtomicUsize::new(0);
