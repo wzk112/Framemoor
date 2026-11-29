@@ -1,7 +1,7 @@
 import {videoCodecChoices} from './videoCodecs';
 import {useEffect,useState} from 'react';
 import {ChevronRight,SlidersHorizontal} from 'lucide-react';
-import type {Catalog,Options,Settings} from './types';
+import type {Catalog,GroupCounts,Options,Settings} from './types';
 import {en,zh,type Key} from './i18n';
 import {builtins,normalizeOptions,type PresetId} from './rules';
 import {dateRangeChange,importPresetChange,latestCaptureDate,resetImportFilters,selectedImportPreset} from './importOptions';
@@ -12,7 +12,7 @@ export type SimpleImportOptionsProps={
   options:Options;
   settings:Settings;
   catalog:Catalog|null;
-  counts:{photo:number;video:number;other:number};
+  counts:GroupCounts|null;
   disabled:boolean;
   /** Current engine-resolved capture dates, before applying the date range. */
   dates?:string[];
@@ -57,7 +57,7 @@ export default function SimpleImportOptions({options,settings,catalog,counts,dis
         }
       }}><option value="all">{t('allDates')}</option>{latest&&<option value="latest">{text.latest} · {latest}</option>}<option value="custom">{text.customDates}</option></select></label>
       {dateMode==='custom'&&<div className="two-col simple-date-range"><label>{t('from')}<input type="date" value={options.from} onChange={event=>onChange({from:event.target.value})}/></label><label>{t('to')}<input type="date" value={options.to} onChange={event=>onChange({to:event.target.value})}/></label></div>}
-      <div className="simple-media-types" role="group" aria-label={t('mediaType')}>{media.map(({key,kind})=><label className="media-option" key={key}><input type="checkbox" checked={options[key]} onChange={event=>onChange({[key]:event.target.checked})}/><span><b>{t(key)}</b><small>{counts[kind].toLocaleString()} {t('groups')}</small></span></label>)}</div>
+      <div className="simple-media-types" role="group" aria-label={t('mediaType')}>{media.map(({key,kind})=><label className="media-option" key={key}><input type="checkbox" checked={options[key]} onChange={event=>onChange({[key]:event.target.checked})}/><span><b>{t(key)}</b><small>{counts?.[`${kind}_groups`].toLocaleString()??'—'} {t('groups')}</small></span></label>)}</div>
       <label className="check-label simple-undated"><input type="checkbox" checked={options.unknown_dates} onChange={event=>onChange({unknown_dates:event.target.checked})}/>{t('unknownDates')}</label>
       {options.others&&<p className="hint">{t('otherHint')}</p>}
     </section>

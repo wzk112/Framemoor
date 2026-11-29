@@ -15,7 +15,7 @@ import {phaseProgress} from './taskProgress';
 import './workflow.css';
 import {applyImportDefaults} from './preferences';
 import {normalizeOptions,normalizePresets} from './rules';
-import { defaults, type Bootstrap, type ScanInventory, type Catalog, type Options, type Preview, type Settings, type Task, type VerificationRecommendation } from './types';
+import { defaults, type Bootstrap, type ScanInventory, type SelectionSummary, type Catalog, type Options, type Preview, type Settings, type Task, type TaskProgressUpdate, type VerificationRecommendation } from './types';
 
 const steps:Key[]=['source','filter','preset','preview','import'];
 const icons=[HardDrive,SlidersHorizontal,Settings2,ClipboardList,Download];
@@ -35,7 +35,7 @@ export default function App(){
   const [source,setSource]=useState(''),[options,setOptions]=useState<Options>(()=>normalizeOptions({...defaults,timezone:suggestedTimezone()}));
   const [step,setStep]=useState(0),[catalog,setCatalog]=useState<Catalog|null>(null),[preview,setPreview]=useState<Preview|null>(null),[task,setTask]=useState<Task|null>(null);
   const [layoutState,setLayoutState]=useState<{key:string;value:Preview|null;error:string}>({key:'',value:null,error:''});
-  const [selection,setSelection]=useState<{key:string;files:number;bytes:number;dates:string[];error?:boolean}|null>(null);
+  const [selection,setSelection]=useState<{key:string;summary:SelectionSummary|null}|null>(null);
   const selectionKey=JSON.stringify({catalog:catalog?.id,from:options.from,to:options.to,photos:options.photos,videos:options.videos,others:options.others,unknown_dates:options.unknown_dates,codec:options.codec,time_mode:options.time_mode,timezone:options.timezone,shift_minutes:options.shift_minutes});
   const layoutKey=JSON.stringify({catalog:catalog?.id,options});
   useEffect(()=>{if(mainRef.current)mainRef.current.scrollTop=0;},[step]);
@@ -52,7 +52,12 @@ export default function App(){
   const warningNewTasks=step===4&&task&&!taskUnverified&&verificationOff;
   const configuring=busy==='scanning'&&!!inventory&&!running;
   const fail=(e:unknown)=>{setError(String(e));};
-  const refreshTask=useCallback((next:Task)=>{setTask(next);if(next.status!=='running'){setPausing(false);setHistory(items=>[next,...items.filter(t=>t.id!==next.id)].slice(0,20));}},[]);
+  const refreshTask=useCallback((next:Task|TaskProgressUpdate)=>{
+    if(!('preview' in next)){
+      setTask(current=>current?.id===next.id&&current.status==='running'?{...current,...next}:current);
+      return;
+    }
+    setTask(next);if(next.status!=='running'){setPausing(false);setHistory(items=>[next,...items.filter(t=>t.id!==next.id)].slice(0,20));}},[]);
   useEffect(()=>{
     if(!isTauri()){setError('desktopOnly');setLoaded(true);return;}
     invoke<Bootstrap>('bootstrap').then(data=>{
@@ -60,7 +65,7 @@ export default function App(){
       setVersion(data.version);setLocations(data.locations);setHistory(data.tasks);setLoaded(true);if(!data.metadata_ready)setError('metadataMissing');
     }).catch(fail);
     const listeners=[listen<ScanInventory&{scan_id?:string}>('scan-inventory',e=>{if(scanActive.current&&(!e.payload.scan_id||e.payload.scan_id===scanId.current)){setInventory(e.payload);if(!simpleRef.current)setStep(1);}}),listen<{done:number;total:number;scan_id?:string}>('scan-progress',e=>{if(scanActive.current&&(!e.payload.scan_id||e.payload.scan_id===scanId.current))setScanProgress(e.payload);}),
-      listen<Task>('task-progress',e=>refreshTask(e.payload)),listen('close-deferred',()=>{setNotice('closeDeferred');setPausing(true);})];
+      listen<Task|TaskProgressUpdate>('task-progress',e=>refreshTask(e.payload)),listen('close-deferred',()=>{setNotice('closeDeferred');setPausing(true);})];
     return ()=>{listeners.forEach(p=>{void p.then(fn=>fn());});};
   },[refreshTask]);
   useEffect(()=>{
@@ -78,8 +83,9 @@ export default function App(){
   useEffect(()=>{document.documentElement.lang=settings.language==='zh'?'zh-CN':'en';document.title=settings.language==='zh'?zh.appName:en.appName;},[settings.language]);
   useEffect(()=>{
     if(!running||!task)return;
-    const timer=setInterval(()=>{void invoke<Task>('get_task',{taskId:task.id}).then(refreshTask).catch(fail);},2500);
-    return ()=>clearInterval(timer);
+    let active=true;
+    const timer=setInterval(()=>{void invoke<Task|TaskProgressUpdate>('get_task',{taskId:task.id,progressOnly:true}).then(next=>{if(active)refreshTask(next);}).catch(e=>{if(active)fail(e);});},2500);
+    return ()=>{active=false;clearInterval(timer);};
   },[running,task?.id,refreshTask]);
   useEffect(()=>{
     if((step!==2&&!(simple&&step===0))||!catalog)return;
@@ -131,12 +137,13 @@ export default function App(){
   useEffect(()=>{
     if(!catalog)return;
     let active=true;
-    const timer=setTimeout(()=>{void invoke<{files:number;bytes:number;dates:string[]}>('selection_summary',{catalogId:catalog.id,options}).then(value=>{if(active)setSelection({key:selectionKey,...value});}).catch(()=>{if(active)setSelection({key:selectionKey,files:0,bytes:0,dates:[],error:true});});},120);
+    const timer=setTimeout(()=>{void invoke<SelectionSummary>('selection_summary',{catalogId:catalog.id,options}).then(value=>{if(active)setSelection({key:selectionKey,summary:value});}).catch(()=>{if(active)setSelection({key:selectionKey,summary:null});});},120);
     return ()=>{active=false;clearTimeout(timer);};
   },[selectionKey]);
-  const dates=selection?.key===selectionKey?selection.dates:[];
-  const footerStatus=step===4&&task?`${task.total_files.toLocaleString()} ${t('files')} · ${formatBytes(task.total_bytes)}`:busy==='scanning'?t('scanning'):!catalog?t('notScanned'):step===0&&!simple?`${catalog.file_count.toLocaleString()} ${t('files')} · ${formatBytes(catalog.bytes)}`:selection?.key!==selectionKey?t('selectionUpdating'):selection.error?t('selectionUnavailable'):`${t('selected')} ${selection.files.toLocaleString()} ${t('files')} · ${formatBytes(selection.bytes)}`;
-  const counts=useMemo(()=>catalog?{photo:catalog.groups.filter(g=>g.kind==='photo').length,video:catalog.groups.filter(g=>g.kind==='video').length,other:catalog.groups.filter(g=>g.kind==='other').length}:{photo:inventory?.photo_groups||0,video:inventory?.video_groups||0,other:inventory?.other_groups||0},[catalog,inventory]);
+  const summary=selection?.key===selectionKey?selection.summary:null;
+  const dates=summary?.dates??[];
+  const footerStatus=step===4&&task?`${task.total_files.toLocaleString()} ${t('files')} · ${formatBytes(task.total_bytes)}`:busy==='scanning'?t('scanning'):!catalog?t('notScanned'):step===0&&!simple?`${catalog.file_count.toLocaleString()} ${t('files')} · ${formatBytes(catalog.bytes)}`:selection?.key!==selectionKey?t('selectionUpdating'):!summary?t('selectionUnavailable'):`${t('selected')} ${summary.files.toLocaleString()} ${t('files')} · ${formatBytes(summary.bytes)}`;
+  const counts=summary??(!catalog&&!options.from&&!options.to?inventory:null);
   const filtered=useMemo(()=>preview?.rows.filter(r=>(!onlyIssues||r.issues.length>0)&&(!issueFilter||r.issues.some(value=>value.split('|')[0]===issueFilter))&&(r.source+' '+r.destination).toLowerCase().includes(search.toLowerCase()))||[],[preview,search,onlyIssues,issueFilter]);
   const filteredPreview=useMemo(()=>preview?{...preview,rows:filtered}:null,[preview,filtered]);
   const progress=task?phaseProgress(task):null;
@@ -171,14 +178,14 @@ export default function App(){
 
         {catalog&&<div className="inline-success"><CheckCircle2 size={18}/>{t('scanDone')} · {catalog.file_count.toLocaleString()} {t('files')} · {formatBytes(catalog.bytes)} · {catalog.cameras.join(', ')}</div>}
         {catalog&&<button className="text-button rescan-button" disabled={locked} onClick={()=>void scan()}><RefreshCw size={14}/>{t('rescan')}</button>}
-        {simple&&<div className="simple-workspace"><SimpleImportOptions options={options} settings={settings} catalog={catalog} counts={counts} dates={selection?.key===selectionKey?selection.dates:undefined} detailsRequest={detailsRequest} disabled={locked&&!configuring} onChange={patch} onSave={savePreset} onRemove={name=>setSettings(s=>({...s,presets:s.presets.filter(p=>p.name!==name),default_preset:s.default_preset===`saved:${name}`?'':s.default_preset}))}/>{(catalog||inventory)&&<DirectoryTree layout={layoutState.key===layoutKey?layoutState.value:null} destination={options.destination} waitingForScan={!catalog} error={layoutState.key===layoutKey&&layoutState.error?issue(layoutState.error):''} t={t}/>}</div>}
+        {simple&&<div className="simple-workspace"><SimpleImportOptions options={options} settings={settings} catalog={catalog} counts={counts} dates={summary?.dates} detailsRequest={detailsRequest} disabled={locked&&!configuring} onChange={patch} onSave={savePreset} onRemove={name=>setSettings(s=>({...s,presets:s.presets.filter(p=>p.name!==name),default_preset:s.default_preset===`saved:${name}`?'':s.default_preset}))}/>{(catalog||inventory)&&<DirectoryTree layout={layoutState.key===layoutKey?layoutState.value:null} destination={options.destination} waitingForScan={!catalog} error={layoutState.key===layoutKey&&layoutState.error?issue(layoutState.error):''} t={t}/>}</div>}
 
       </>}
       {step===1&&(catalog||inventory)&&<>
         {heading('filterTitle','filterDesc')}
         <div className="catalog-summary"><span className="camera-icon"><Image size={21}/></span><div><strong>{catalog?catalog.cameras.join(', ')||t('genericProfile'):nameOf(inventory!.root)}</strong><small>{catalog?(catalog.profile==='canon_r5m2'?t('canonProfile'):t('genericProfile')):t('preliminary')} · {(catalog?.file_count??inventory!.file_count).toLocaleString()} {t('files')}</small></div><b>{formatBytes(catalog?.bytes??inventory!.bytes)}</b></div>
         <section className="panel"><div className="section-title"><h2>{t('dateRange')}</h2><button className="text-button" onClick={()=>patch({from:'',to:''})}>{t('allDates')}</button></div><div className="two-col"><label>{t('from')}<input type="date" value={options.from} onChange={e=>patch({from:e.target.value})}/></label><label>{t('to')}<input type="date" value={options.to} onChange={e=>patch({to:e.target.value})}/></label></div><div className="date-chips">{dates.slice(-12).map(day=><button key={day} className={options.from===day&&options.to===day?'chosen':''} onClick={()=>patch({from:day,to:day})}>{day}</button>)}</div><p className="hint">{catalog?t('rangeHint'):t('datesPending')}</p></section>
-        <section className="panel"><h2>{t('mediaType')}</h2><div className="media-options">{([{key:'photos',kind:'photo',icon:Image},{key:'videos',kind:'video',icon:Film},{key:'others',kind:'other',icon:ClipboardList}] as const).map(({key,kind,icon:Icon})=><label className={`media-option ${options[key]?'selected':''}`} key={key}><Icon size={22}/><span><b>{t(key)}</b><small>{counts[kind].toLocaleString()} {t('groups')}</small></span><input type="checkbox" checked={options[key]} onChange={e=>patch({[key]:e.target.checked})}/></label>)}</div><p className="hint">{t('otherHint')}</p><div className="filter-bottom"><label className="check-label"><input type="checkbox" checked={options.unknown_dates} onChange={e=>patch({unknown_dates:e.target.checked})}/>{t('unknownDates')}</label><label className="inline-select">{t('codec')}<select aria-label={t('codec')} disabled={!catalog} value={catalog?options.codec:'__loading'} onChange={e=>patch({codec:e.target.value})}>{!catalog?<option value="__loading">{t('reading')}</option>:<><option value="">{t('allCodecs')}</option>{videoCodecChoices(catalog.codecs,options.codec).map(c=><option key={c} value={c}>{c==='RAW'?t('rawVideoCodecs'):c}</option>)}</>}</select></label></div></section>
+        <section className="panel"><h2>{t('mediaType')}</h2><div className="media-options">{([{key:'photos',kind:'photo',icon:Image},{key:'videos',kind:'video',icon:Film},{key:'others',kind:'other',icon:ClipboardList}] as const).map(({key,kind,icon:Icon})=><label className={`media-option ${options[key]?'selected':''}`} key={key}><Icon size={22}/><span><b>{t(key)}</b><small>{counts?.[`${kind}_groups`].toLocaleString()??'—'} {t('groups')}</small></span><input type="checkbox" checked={options[key]} onChange={e=>patch({[key]:e.target.checked})}/></label>)}</div><p className="hint">{t('otherHint')}</p><div className="filter-bottom"><label className="check-label"><input type="checkbox" checked={options.unknown_dates} onChange={e=>patch({unknown_dates:e.target.checked})}/>{t('unknownDates')}</label><label className="inline-select">{t('codec')}<select aria-label={t('codec')} disabled={!catalog} value={catalog?options.codec:'__loading'} onChange={e=>patch({codec:e.target.value})}>{!catalog?<option value="__loading">{t('reading')}</option>:<><option value="">{t('allCodecs')}</option>{videoCodecChoices(catalog.codecs,options.codec).map(c=><option key={c} value={c}>{c==='RAW'?t('rawVideoCodecs'):c}</option>)}</>}</select></label></div></section>
         <section className="panel"><div className="section-title"><h2>{t('timeRules')}</h2></div><p className="hint">{t('timeHint')}</p><div className="time-modes"><label className="check-label"><input type="radio" name="time-mode" checked={options.time_mode==='camera'} onChange={()=>patch({time_mode:'camera'})}/>{t('cameraTime')}</label><label className="check-label"><input type="radio" name="time-mode" checked={options.time_mode==='location'} onChange={()=>patch({time_mode:'location'})}/>{t('locationTime')}</label></div><div className="two-col"><label>{t('timezone')}<input value={options.timezone} list="timezones" onChange={e=>patch({timezone:e.target.value})}/><datalist id="timezones">{['Australia/Melbourne','Australia/Sydney','Asia/Shanghai','Asia/Tokyo','Europe/London','America/Los_Angeles','UTC'].map(z=><option key={z}>{z}</option>)}</datalist></label><label>{t('shift')}<input type="number" min={-525600} max={525600} value={options.shift_minutes} onChange={e=>patch({shift_minutes:Number(e.target.value)})}/></label></div></section>
       </>}
       {step===2&&<>

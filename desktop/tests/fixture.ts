@@ -13,6 +13,11 @@ Object.defineProperties(window.Notification,{
 });
 const file={path:'DCIM/100EOSR5/IMG_0001.CR3',bytes:41298602,modified_ns:0,kind:'photo',format:'CR3',codec:'RAW',camera:'Canon EOS R5m2',captured:'2026:10:06 18:16:37',offset:'+10:00',issues:[]};
 const query=new URLSearchParams(location.search);
+const mediaGroups=[{id:'photo',kind:'photo',files:[file]}];
+if(query.has('twoDates')){
+  const video={...file,path:'day-two.MP4',kind:'video',format:'MP4',codec:'HEVC',captured:'2026:10:07 12:00:00'};
+  mediaGroups.push({id:'video',kind:'video',files:[video]});
+}
 const initialSettings={language:'zh',sources:[],destinations:[],presets:[],
   ...(query.get('view')==='simple'?{}:{import_view:'detailed'}),
   ...(query.get('saved')==='filters'?{options:normalizeOptions({from:'2026-10-01',to:'2026-10-08',codec:'HEVC',time_mode:'location',timezone:'Asia/Tokyo',shift_minutes:60})}:{}),
@@ -24,6 +29,12 @@ const calls:{command:string;args:unknown}[]=[];
 Object.assign(globalThis,{
   readSavedSettings:()=>structuredClone(saved),
   readCommands:()=>structuredClone(calls),
+  updateCopyProgress:async()=>{
+    if(!current)return;
+    current={...current,copied:Math.floor(current.total_bytes/2)};
+    await emit('task-progress',{id:current.id,phase:'copying',copied:current.copied,file:0,
+      completed_files:0,current_path:current.current_path});
+  },
   completeImport:async()=>{if(current){current={...current,status:'complete',phase:'complete',copied:current.total_bytes,completed_files:current.total_files};await emit('task-progress',current);}},
 });
 mockIPC(async(cmd,args)=>{
@@ -43,8 +54,12 @@ mockIPC(async(cmd,args)=>{
     case 'plugin:dialog|save':return '/reports/校验报告_日本語_📷.json';
     case 'export_report':if(new URLSearchParams(location.search).get('report')==='retry'&&exportAttempts++===0)throw 'Source and destination directories must not overlap';return;
     case 'selection_summary':{
-      const o=p.options as Options;const count=o.photos&&(!o.from||o.from<='2026-10-06')&&(!o.to||o.to>='2026-10-06')?1:0;
-      return {files:count,groups:count,bytes:file.bytes*count,dates:['2026-10-06']};
+      const o=p.options as Options;
+      const groups=mediaGroups.filter(g=>g.kind==='photo'?o.photos:o.videos);
+      const day=(group:typeof groups[number])=>group.files[0].captured.slice(0,10).replaceAll(':','-');
+      const selected=groups.filter(g=>(!o.from||day(g)>=o.from)&&(!o.to||day(g)<=o.to));
+      return {files:selected.length,groups:selected.length,bytes:file.bytes*selected.length,dates:groups.map(day),
+        photo_groups:selected.filter(g=>g.kind==='photo').length,video_groups:selected.filter(g=>g.kind==='video').length,other_groups:0};
     }
     case 'scan_source':{
       const mode=new URLSearchParams(location.search).get('scan');
@@ -56,7 +71,7 @@ mockIPC(async(cmd,args)=>{
         if(cancelledScans.has(p.scanId))throw 'scan_cancelled';
         if(mode==='failed')throw 'source_changed';
       }
-      return {id:'catalog',root:p.source,profile:'canon_r5m2',groups:[{id:'photo',kind:'photo',files:[file]}],file_count:1,bytes:file.bytes,cameras:[file.camera],codecs:query.get('codecs')==='raw'?['Blackmagic_RAW','Canon_RAW','HEVC','ProRes_RAW','RED_RAW']:['HEVC']};
+      return {id:'catalog',root:p.source,profile:'canon_r5m2',groups:mediaGroups,file_count:mediaGroups.length,bytes:file.bytes*mediaGroups.length,cameras:[file.camera],codecs:query.get('codecs')==='raw'?['Blackmagic_RAW','Canon_RAW','HEVC','ProRes_RAW','RED_RAW']:['HEVC']};
     }
     case 'preview_layout':
     case 'build_preview':{

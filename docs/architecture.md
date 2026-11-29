@@ -15,7 +15,7 @@
 
 ## Scan and preview
 
-Each scan enumerates non-hidden regular files without a persistent cache. Extension-based classification is provisional; metadata must finish before an import preview can be frozen. ExifTool processes bounded batches (up to 64 CR3 files or 8 other files); the desktop uses at most four metadata workers, with a lower limit on smaller systems. CR3 uses ExifTool's fast path with a full-read fallback when key fields are absent. Other formats use full metadata reads.
+Each scan enumerates non-hidden regular files without a persistent cache. Extension-based classification is provisional; metadata must finish before an import preview can be frozen. ExifTool processes bounded batches (up to 64 files, sized for the number of files and available readers); the desktop uses at most four metadata workers, with a lower limit on smaller systems. CR3 uses ExifTool's fast path with a full-read fallback when key fields are absent. Other formats use full metadata reads.
 
 After scanning, volume identity, additions/removals, size, and modification time are rechecked. These checks do not detect all possible content changes; content verification is a separate import stage. Same-directory RAW/JPEG and recognized sidecars are grouped heuristically. Complete professional camera-card relationships are not yet validated across vendors.
 

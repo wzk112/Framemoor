@@ -23,18 +23,23 @@ mod power;
 struct Task {
     id: String,
     status: String,
-    phase: String,
-    file: usize,
+    #[serde(flatten)]
+    progress: TaskProgress,
     total_files: usize,
-    current_path: String,
-    copied: u64,
     total_bytes: u64,
-    completed_files: usize,
     error: Option<String>,
     report: Option<core::RunReport>,
-    preview: Preview,
+    preview: Arc<Preview>,
     #[serde(default)]
     verification: core::verification::Settings,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct TaskProgress {
+    phase: String,
+    file: usize,
+    current_path: String,
+    copied: u64,
+    completed_files: usize,
     #[serde(default)]
     verification_readers: usize,
     #[serde(default)]
@@ -45,6 +50,28 @@ struct Task {
     sleep_prevented: bool,
     #[serde(default)]
     system_warning: Option<String>,
+}
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum TaskUpdate {
+    Progress {
+        id: String,
+        #[serde(flatten)]
+        progress: TaskProgress,
+    },
+    Full(Task),
+}
+impl Task {
+    fn update_payload(&self, compact: bool) -> TaskUpdate {
+        if compact && self.status == "running" {
+            TaskUpdate::Progress {
+                id: self.id.clone(),
+                progress: self.progress.clone(),
+            }
+        } else {
+            TaskUpdate::Full(self.clone())
+        }
+    }
 }
 struct Shared {
     data: PathBuf,
@@ -151,6 +178,39 @@ mod desktop_action_tests {
     use super::*;
 
     #[test]
+    fn older_task_records_keep_their_preview_and_running_updates_stay_small() -> Result<()> {
+        let identity =
+            json!({"volume":"fixture","relative_directory":"sample","filesystem":"test"});
+        let legacy = json!({
+            "id":"task", "status":"running", "phase":"copying", "file":0,
+            "total_files":1, "current_path":"photo.jpg", "copied":4, "total_bytes":8,
+            "completed_files":0, "error":null, "report":null,
+            "preview":{
+                "id":"preview","source":"card","source_identity":identity,
+                "destination":"album","destination_identity":identity,
+                "options":{"destination":"album","from":"","to":"","photos":true,"videos":true,
+                    "others":false,"unknown_dates":false,"codec":"","time_mode":"camera","timezone":"UTC",
+                    "shift_minutes":0,"preset":"original","project":"","card":"","directory_template":"","name_template":""},
+                "rows":[],"groups":1,"bytes":8,"excluded_files":0,"warnings":{},"blockers":[],
+                "available_bytes":100,"required_bytes":8
+            }
+        });
+        let mut task: Task = serde_json::from_value(legacy)?;
+        let running = serde_json::to_value(task.update_payload(true))?;
+        assert_eq!(running["copied"], 4);
+        assert!(running.get("preview").is_none());
+        let saved = serde_json::to_value(task.update_payload(false))?;
+        assert_eq!(saved["phase"], "copying");
+        assert_eq!(saved["preview"]["id"], "preview");
+        task.status = "paused".into();
+        assert_eq!(
+            serde_json::to_value(task.update_payload(true))?["preview"],
+            saved["preview"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn windows_shell_paths_preserve_unicode_and_unc_names() -> Result<()> {
         assert_eq!(
             windows_destination_argument(Path::new(r"\\?\C:\目标 中文📷"))?,
@@ -237,7 +297,7 @@ fn update(app: &tauri::AppHandle, state: &State, task: &Task, persist: bool) {
     if persist && let Err(e) = save_task(state, task) {
         eprintln!("Task history persistence: {e}");
     }
-    let _ = app.emit("task-progress", task);
+    let _ = app.emit("task-progress", task.update_payload(true));
 }
 fn apply_theme(window: &tauri::WebviewWindow, appearance: &str) -> tauri::Result<()> {
     let theme = match appearance {
@@ -478,34 +538,42 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
         .get("prevent_sleep")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    task.system_warning = None;
+    task.progress.system_warning = None;
     let sleep_guard = if prevent_sleep {
         match power::SleepGuard::acquire("Framemoor import") {
             Ok(guard) => Some(guard),
             Err(error) => {
                 eprintln!("Sleep prevention: {error}");
-                task.system_warning = Some("sleep_prevention_unavailable".into());
+                task.progress.system_warning = Some("sleep_prevention_unavailable".into());
                 None
             }
         }
     } else {
         None
     };
-    task.sleep_prevented = sleep_guard.is_some();
+    task.progress.sleep_prevented = sleep_guard.is_some();
     let result = (|| -> Result<core::RunReport> {
         let readers = task
             .verification
             .resolve(&task.preview.source, &task.preview.destination)?;
-        task.verification_readers = readers;
-        task.verification_done = 0;
-        task.verification_total = 0;
+        task.progress.verification_readers = readers;
+        task.progress.verification_done = 0;
+        task.progress.verification_total = 0;
         update(&app, &state, &task, true);
         let plan_path = state.data.join("tasks").join(&task.id).join("plan.json");
+        let mut next_update = std::time::Instant::now();
+        let mut report_progress = |task: &Task| {
+            let now = std::time::Instant::now();
+            if now >= next_update {
+                update(&app, &state, task, false);
+                next_update = now + std::time::Duration::from_millis(100);
+            }
+        };
         let plan = if plan_path.is_file() {
             core::load_plan(&plan_path)?
         } else {
             let specs = workflow::validate_snapshot(&task.preview)?;
-            task.phase = if task.verification.enabled {
+            task.progress.phase = if task.verification.enabled {
                 "preparing"
             } else {
                 "checking"
@@ -522,9 +590,9 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
                 specs,
                 task.verification,
                 |index, _, path| {
-                    task.file = index;
-                    task.current_path = path.into();
-                    update(&app, &state, &task, false);
+                    task.progress.file = index;
+                    task.progress.current_path = path.into();
+                    report_progress(&task);
                     Ok(if state.pause.load(Ordering::SeqCst) {
                         Control::Pause
                     } else {
@@ -543,11 +611,11 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
             "Task verification mode does not match its plan"
         );
         let mut amounts = vec![0u64; plan.entries.len()];
-        let mut completed = vec![false; plan.entries.len()];
-        let mut last = std::time::Instant::now();
+        task.progress.copied = 0;
+        task.progress.completed_files = 0;
         core::run_with_readers(&plan, readers, |event| {
             if !matches!(event, Event::VerificationProgress { .. }) {
-                task.verification_total = 0;
+                task.progress.verification_total = 0;
             }
             let index = match event {
                 Event::VerificationProgress {
@@ -556,61 +624,47 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
                     done,
                     total,
                 } => {
-                    task.phase = phase.clone();
-                    task.verification_done = *done;
-                    task.verification_total = *total;
+                    task.progress.phase = phase.clone();
+                    task.progress.verification_done = *done;
+                    task.progress.verification_total = *total;
                     Some(*file)
                 }
                 Event::Preflight { file, .. } => {
-                    task.phase = "checking".into();
+                    task.progress.phase = "checking".into();
                     Some(*file)
                 }
-                Event::BeforeWrite { file, copied } => {
-                    task.phase = "copying".into();
-                    amounts[*file] = *copied;
-                    Some(*file)
-                }
-                Event::Checkpoint { file, copied, .. } => {
-                    task.phase = "copying".into();
+                Event::BeforeWrite { file, copied } | Event::Checkpoint { file, copied, .. } => {
+                    task.progress.phase = "copying".into();
+                    task.progress.copied = task.progress.copied - amounts[*file] + copied;
                     amounts[*file] = *copied;
                     Some(*file)
                 }
                 Event::BeforeVerify { file } => {
-                    task.phase = "verifying".into();
+                    task.progress.phase = "verifying".into();
                     Some(*file)
                 }
                 Event::BeforePublish { file } => {
-                    task.phase = "publishing".into();
+                    task.progress.phase = "publishing".into();
                     Some(*file)
                 }
                 Event::PublishingCheckpoint { file, .. } => {
-                    task.phase = "publishing".into();
+                    task.progress.phase = "publishing".into();
                     Some(*file)
                 }
                 Event::Published { file } => {
-                    completed[*file] = true;
+                    task.progress.completed_files += 1;
+                    task.progress.copied =
+                        task.progress.copied - amounts[*file] + plan.entries[*file].bytes;
                     amounts[*file] = plan.entries[*file].bytes;
                     Some(*file)
                 }
                 Event::Complete => None,
             };
             if let Some(index) = index {
-                task.file = index;
-                task.current_path = plan.entries[index].spec.source.clone();
+                task.progress.file = index;
+                task.progress.current_path = plan.entries[index].spec.source.clone();
             }
-            task.copied = amounts.iter().sum();
-            task.completed_files = completed.iter().filter(|v| **v).count();
-            if last.elapsed().as_millis() >= 100
-                || !matches!(
-                    event,
-                    Event::Checkpoint { .. }
-                        | Event::PublishingCheckpoint { .. }
-                        | Event::VerificationProgress { .. }
-                )
-            {
-                update(&app, &state, &task, false);
-                last = std::time::Instant::now();
-            }
+            report_progress(&task);
             Ok(if state.pause.load(Ordering::SeqCst) {
                 Control::Pause
             } else {
@@ -619,13 +673,13 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
         })
     })();
     drop(sleep_guard);
-    task.sleep_prevented = false;
+    task.progress.sleep_prevented = false;
     match result {
         Ok(report) => {
             task.status = "complete".into();
-            task.phase = "complete".into();
-            task.completed_files = task.total_files;
-            task.copied = task.total_bytes;
+            task.progress.phase = "complete".into();
+            task.progress.completed_files = task.total_files;
+            task.progress.copied = task.total_bytes;
             task.report = Some(report);
             task.error = None;
         }
@@ -660,7 +714,7 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
         };
         if let Err(error) = app.notification().builder().title(title).body(body).show() {
             eprintln!("Completion notification: {error}");
-            task.system_warning = Some("notification_unavailable".into());
+            task.progress.system_warning = Some("notification_unavailable".into());
         }
     }
     state.busy.store(false, Ordering::SeqCst);
@@ -699,27 +753,21 @@ fn start_import(
     let task = Task {
         id: uuid::Uuid::new_v4().to_string(),
         status: "running".into(),
-        phase: if verification.enabled {
-            "preparing"
-        } else {
-            "checking"
-        }
-        .into(),
-        file: 0,
+        progress: TaskProgress {
+            phase: if verification.enabled {
+                "preparing"
+            } else {
+                "checking"
+            }
+            .into(),
+            ..Default::default()
+        },
         total_files: preview.rows.len(),
-        current_path: String::new(),
-        copied: 0,
         total_bytes: preview.bytes,
-        completed_files: 0,
         error: None,
         report: None,
-        preview,
+        preview: Arc::new(preview),
         verification,
-        verification_readers: 0,
-        verification_done: 0,
-        verification_total: 0,
-        sleep_prevented: false,
-        system_warning: None,
     };
     if let Err(e) = save_task(&state, &task) {
         state.busy.store(false, Ordering::SeqCst);
@@ -762,13 +810,17 @@ fn resume_task(
     Ok(task)
 }
 #[tauri::command]
-fn get_task(state: tauri::State<State>, task_id: String) -> Result<Task, String> {
+fn get_task(
+    state: tauri::State<State>,
+    task_id: String,
+    progress_only: Option<bool>,
+) -> Result<TaskUpdate, String> {
     state
         .tasks
         .lock()
         .unwrap()
         .get(&task_id)
-        .cloned()
+        .map(|task| task.update_payload(progress_only.unwrap_or(false)))
         .ok_or("task_missing".into())
 }
 fn checked_destination(
@@ -936,7 +988,7 @@ fn main() {
                     if task.status == "running" {
                         task.status = "interrupted".into();
                     }
-                    task.sleep_prevented = false;
+                    task.progress.sleep_prevented = false;
                     tasks.insert(task.id.clone(), task);
                 }
             }
