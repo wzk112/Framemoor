@@ -131,6 +131,10 @@ pub enum Event {
     Published {
         file: usize,
     },
+    /// An existing destination was accepted under this task's verification mode.
+    Recovered {
+        file: usize,
+    },
     VerificationProgress {
         phase: String,
         file: usize,
@@ -152,7 +156,8 @@ pub enum Control {
 }
 
 #[derive(Debug)]
-struct Paused;
+/// The engine stopped at the caller's requested checkpoint.
+pub struct Paused;
 impl std::fmt::Display for Paused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Task paused at a recoverable checkpoint")
@@ -807,6 +812,7 @@ pub fn run_with_readers(
                     save_json(&journal_path, &state, true)?;
                     fs::remove_file(&part)?;
                     platform::sync_directory(&job)?;
+                    emit(&mut observer, Event::Recovered { file: i })?;
                     continue;
                 }
                 // Recheck just before adopting the existing file, not only in preflight.
@@ -824,6 +830,7 @@ pub fn run_with_readers(
                     report.skipped_unverified_files += 1;
                 }
                 save_json(&journal_path, &state, true)?;
+                emit(&mut observer, Event::Recovered { file: i })?;
                 continue;
             }
             let offset = if part.try_exists()? && plan.content_verification {

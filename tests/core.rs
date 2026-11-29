@@ -66,7 +66,18 @@ fn copy_group_and_idempotent_rerun() -> Result<()> {
     let r = f.run()?;
     assert_eq!(r.complete_groups, 1);
     framemoor_core::verify(&f.plan)?;
-    let r = f.run()?;
+    let mut recovered = Vec::new();
+    let r = framemoor_core::run(&f.plan, |event| {
+        match event {
+            Event::Recovered { file } => recovered.push(*file),
+            Event::VerificationProgress { phase, .. } if phase == "final_verifying" => {
+                assert_eq!(recovered, [0, 1]);
+            }
+            _ => {}
+        }
+        Ok(Control::Continue)
+    })?;
+    assert_eq!(recovered, [0, 1]);
     assert_eq!(r.bytes_written + r.publication_bytes, 0);
     assert_eq!(r.skipped_verified_files, 2);
     assert_eq!(framemoor_core::status(&f.plan)?.unwrap().status, "complete");
@@ -551,7 +562,14 @@ fn unchecked_copy_is_explicit_in_plan_report_and_never_claims_content_verificati
         .write(true)
         .open(f.dst())?
         .write_all(b"changed")?;
-    let resumed = f.run()?;
+    let mut recovered = Vec::new();
+    let resumed = framemoor_core::run(&f.plan, |event| {
+        if let Event::Recovered { file } = event {
+            recovered.push(*file);
+        }
+        Ok(Control::Continue)
+    })?;
+    assert_eq!(recovered, [0]);
     assert!(!resumed.content_verified);
     assert_eq!(resumed.skipped_verified_files, 0);
     assert_eq!(resumed.skipped_unverified_files, 1);

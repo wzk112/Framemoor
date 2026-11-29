@@ -62,6 +62,39 @@ enum TaskUpdate {
     Full(Task),
 }
 impl Task {
+    fn history_item(&self) -> Value {
+        let options = &self.preview.options;
+        let date = if options.from.is_empty() {
+            self.preview
+                .rows
+                .first()
+                .map_or("", |row| row.resolved_time.as_str())
+        } else {
+            &options.from
+        };
+        json!({
+            "id": self.id, "status": self.status, "total_files": self.total_files,
+            "verification": self.verification, "source": self.preview.source,
+            "project": options.project, "content": options.content, "date": date,
+        })
+    }
+
+    fn restore_status(&mut self) {
+        if self.status == "running" {
+            self.status = "interrupted".into();
+        } else if self.status == "paused"
+            && let Some(error) = &self.error
+        {
+            // Older versions saved both the pause message and concurrent I/O failures here.
+            if *error == core::Paused.to_string() {
+                self.error = None;
+            } else {
+                self.status = "failed".into();
+            }
+        }
+        self.progress.sleep_prevented = false;
+    }
+
     fn update_payload(&self, compact: bool) -> TaskUpdate {
         if compact && self.status == "running" {
             TaskUpdate::Progress {
@@ -196,6 +229,10 @@ mod desktop_action_tests {
             }
         });
         let mut task: Task = serde_json::from_value(legacy)?;
+        let item = task.history_item();
+        assert_eq!(item["source"], "card");
+        assert_eq!(item["date"], "");
+        assert!(item.get("preview").is_none());
         let running = serde_json::to_value(task.update_payload(true))?;
         assert_eq!(running["copied"], 4);
         assert!(running.get("preview").is_none());
@@ -207,6 +244,14 @@ mod desktop_action_tests {
             serde_json::to_value(task.update_payload(true))?["preview"],
             saved["preview"]
         );
+        task.error = Some(core::Paused.to_string());
+        task.restore_status();
+        assert_eq!(task.status, "paused");
+        assert!(task.error.is_none());
+        task.error = Some("fixture device unavailable".into());
+        task.restore_status();
+        assert_eq!(task.status, "failed");
+        assert_eq!(task.error.as_deref(), Some("fixture device unavailable"));
         Ok(())
     }
 
@@ -333,7 +378,7 @@ fn test_notification(app: tauri::AppHandle, state: tauri::State<State>) -> Resul
         .map_err(failure)
 }
 #[tauri::command]
-fn bootstrap(state: tauri::State<State>) -> Value {
+fn bootstrap(state: tauri::State<State>, history_only: Option<bool>) -> Value {
     let mut tasks: Vec<_> = state.tasks.lock().unwrap().values().cloned().collect();
     tasks.sort_by_cached_key(|task| {
         std::cmp::Reverse(
@@ -342,6 +387,11 @@ fn bootstrap(state: tauri::State<State>) -> Value {
                 .ok(),
         )
     });
+    let tasks = if history_only.unwrap_or(false) {
+        tasks.iter().map(Task::history_item).collect::<Value>()
+    } else {
+        json!(tasks)
+    };
     let locations = available_locations();
     json!({"settings":state.settings.lock().unwrap().clone(),"tasks":tasks,"locations":locations,"metadata_ready":state.exiftool.is_file(),"version":env!("CARGO_PKG_VERSION")})
 }
@@ -651,7 +701,7 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
                     task.progress.phase = "publishing".into();
                     Some(*file)
                 }
-                Event::Published { file } => {
+                Event::Published { file } | Event::Recovered { file } => {
                     task.progress.completed_files += 1;
                     task.progress.copied =
                         task.progress.copied - amounts[*file] + plan.entries[*file].bytes;
@@ -683,13 +733,12 @@ fn execute(app: tauri::AppHandle, state: State, mut task: Task) {
             task.report = Some(report);
             task.error = None;
         }
+        Err(e) if e.is::<core::Paused>() => {
+            task.status = "paused".into();
+            task.error = None;
+        }
         Err(e) => {
-            task.status = if state.pause.load(Ordering::SeqCst) {
-                "paused"
-            } else {
-                "failed"
-            }
-            .into();
+            task.status = "failed".into();
             task.error = Some(format!("{e:#}"));
         }
     }
@@ -985,10 +1034,7 @@ fn main() {
                 if let Ok(bytes) = fs::read(entry.path().join("task.json"))
                     && let Ok(mut task) = serde_json::from_slice::<Task>(&bytes)
                 {
-                    if task.status == "running" {
-                        task.status = "interrupted".into();
-                    }
-                    task.progress.sleep_prevented = false;
+                    task.restore_status();
                     tasks.insert(task.id.clone(), task);
                 }
             }

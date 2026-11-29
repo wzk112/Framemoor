@@ -1,4 +1,5 @@
 export const zh = {
+  showAllTasks:'查看全部任务',showRecentTasks:'仅看最近任务',moreBlockers:'显示更多问题',
   task_not_complete:'任务完成后才能打开目标文件夹。',destination_unavailable:'目标文件夹不可用，请连接目标磁盘后重试。',destination_changed:'目标位置与原任务不一致，请检查磁盘和目录。',open_destination_failed:'无法打开目标文件夹，请检查系统文件管理器。',
 
   importView:'导入视图',simpleView:'简易视图',detailedView:'详细视图',configure:'导入配置',confirmImport:'确认导入',refreshDevices:'刷新设备',rescan:'重新扫描',cancelScan:'取消扫描',cancellingScan:'正在停止扫描…',scanCancelled:'扫描已取消',previewDisplay:'预览方式',directoryView:'目录',fileView:'文件',onlyIssues:'仅看元数据提示',editRules:'编辑规则',editFilters:'调整筛选',adjustTime:'检查拍摄时间',currentStage:'当前阶段进度',openDestination:'打开目标文件夹',
@@ -33,6 +34,7 @@ export const zh = {
 } as const;
 export type Key=keyof typeof zh;
 export const en:Record<Key,string>={
+  showAllTasks:'Show all imports',showRecentTasks:'Show recent imports',moreBlockers:'Show more issues',
   task_not_complete:'Finish the import before opening its destination.',destination_unavailable:'Destination unavailable. Reconnect the destination drive and retry.',destination_changed:'The destination no longer matches this task. Check the drive and folder.',open_destination_failed:'Could not open the destination folder. Check the system file manager.',
 
   importView:'Import view',simpleView:'Simple view',detailedView:'Detailed view',configure:'Import setup',confirmImport:'Confirm import',refreshDevices:'Refresh devices',rescan:'Scan again',cancelScan:'Cancel scan',cancellingScan:'Stopping scan…',scanCancelled:'Scan cancelled',previewDisplay:'Preview display',directoryView:'Folders',fileView:'Files',onlyIssues:'Metadata warnings only',editRules:'Edit rules',editFilters:'Adjust filters',adjustTime:'Review capture time',currentStage:'Current stage progress',openDestination:'Open destination folder',

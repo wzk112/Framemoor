@@ -15,5 +15,13 @@ export interface Task {sleep_prevented?:boolean;system_warning?:string|null;veri
 export type TaskProgressUpdate = Pick<Task,'id'|'phase'|'file'|'current_path'|'copied'|'completed_files'|'verification_readers'|'verification_done'|'verification_total'|'sleep_prevented'|'system_warning'>;
 export interface SavedPreset {name:string;rules?:LayoutRules;options?:Options}
 export interface Settings {import_view?:'simple'|'detailed';appearance?:'system'|'light'|'dark';default_destination?:string;default_preset?:string;completion_notification?:boolean;prevent_sleep?:boolean;verification?:VerificationSettings;language:Language;sources:string[];destinations:string[];presets:SavedPreset[];options?:Options;source?:string}
-export interface Bootstrap {settings:Settings;tasks:Task[];locations:string[];metadata_ready:boolean;version:string}
+export interface HistoryTask extends Pick<Task,'id'|'status'|'total_files'|'verification'> {
+  source:string; project:string; content:string; date:string;
+}
+export function historyItem(task:Task):HistoryTask {
+  const {id,status,total_files,verification,preview}=task;
+  const {project,content,from}=preview.options;
+  return {id,status,total_files,verification,source:preview.source,project,content,date:from||preview.rows[0]?.resolved_time||''};
+}
+export interface Bootstrap {settings:Settings;tasks:HistoryTask[];locations:string[];metadata_ready:boolean;version:string}
 export const defaults:Options={destination:'',from:'',to:'',photos:true,videos:true,others:false,unknown_dates:false,codec:'',time_mode:'camera',timezone:'UTC',shift_minutes:0,preset:'organized',project:'My Shoot',content:'',card:'A001',directory_template:'{project}/{date}/{type}/{codec}',name_template:'{date_compact}_{time}_{seq}_{original}'};
